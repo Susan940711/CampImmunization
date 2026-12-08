@@ -165,12 +165,16 @@ UNPIVOT_EXCLUDED_VACCINES = {
 
 
 def convert_thai_buddhist_dates(frame: pd.DataFrame) -> pd.DataFrame:
-    date_pattern = r"^\d{4}-\d{2}-\d{2}$"
+    date_pattern = r"^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?)?$"
     converted_cells = 0
     converted_columns: list[str] = []
 
     for column in frame.columns:
-        if not (pd.api.types.is_object_dtype(frame[column]) or pd.api.types.is_string_dtype(frame[column])):
+        if not (
+            pd.api.types.is_object_dtype(frame[column])
+            or pd.api.types.is_string_dtype(frame[column])
+            or pd.api.types.is_datetime64_any_dtype(frame[column])
+        ):
             continue
 
         values = frame[column].astype("string").str.strip()
@@ -197,7 +201,7 @@ def convert_thai_buddhist_dates(frame: pd.DataFrame) -> pd.DataFrame:
             + "-"
             + values.str.slice(5, 7).loc[thai_mask]
             + "-"
-            + values.str.slice(8, 10).loc[thai_mask]
+            + values.str.slice(8).loc[thai_mask]
         )
 
         frame[column] = values
@@ -463,7 +467,7 @@ def create_summary_sheet(frame: pd.DataFrame) -> pd.DataFrame:
             "District (EHO)": "",
             "Township_EHO": "",
             "Twp_MIMU": "Phop Phra",
-            "Clinic Name": "Umphang Camp",
+            "Clinic Name": "Umpium Camp",
         }
 
         def unique_count_by_age(min_age: int, max_age: int, vaccine_group: str | None = None) -> int:
@@ -546,7 +550,7 @@ def create_yearly_cummu_summary_sheet(frame: pd.DataFrame) -> pd.DataFrame:
             "District (EHO)": "",
             "Township_EHO": "",
             "Twp_MIMU": "Phop Phra",
-            "Clinic Name": "Umphang Camp",
+            "Clinic Name": "Umpium Camp",
             "ALOD_U1": unique_count_by_age(0, 11),
             "ALOD_U5": unique_count_by_age(11, 59),
             "ALOD_>5": unique_count_over_5(),
@@ -904,6 +908,11 @@ def normalize_new_dataset_format(frame: pd.DataFrame) -> pd.DataFrame:
     
     # 1. RENAME COLUMNS
     rename_map = {}
+
+    # The alternative HN header identifies the same patient ID system.
+    if "hn nupho" in normalized_cols and "hn" not in normalized_cols:
+        rename_map[normalized_cols["hn nupho"]] = "hn"
+        print("INFO: Renamed column 'hn nupho' to 'hn'")
     
     # dob -> birth_date
     if "dob" in normalized_cols and "birth_date" not in normalized_cols:
@@ -937,8 +946,11 @@ def normalize_new_dataset_format(frame: pd.DataFrame) -> pd.DataFrame:
             hn_col = normalized_cols["hn"]
             visit_date_col = normalized_cols["visit_date"]
             frame = frame.sort_values([hn_col, visit_date_col], na_position="last")
-            frame["visit_number"] = frame.groupby(hn_col, dropna=False).cumcount() + 1
-            print(f"INFO: Generated visit_number for {len(frame)} record(s) using HN + visit_date ordering")
+            frame["visit_number"] = (
+                frame.groupby(hn_col, dropna=False)[visit_date_col]
+                .transform(lambda dates: pd.factorize(dates, use_na_sentinel=False)[0] + 1)
+            )
+            print(f"INFO: Generated visit_number for {len(frame)} record(s) using HN + visit_date")
         else:
             # Fallback: assign visit_number = 1 for all records
             frame["visit_number"] = 1
@@ -1007,16 +1019,27 @@ def highlight_invalid_age_hn_cells(writer: pd.ExcelWriter, combined: pd.DataFram
 
 
 def combine_sheets(input_path: Path, output_path: Path, sheet_name: str = "Combined") -> None:
-    workbook = pd.ExcelFile(input_path)
     frames: list[pd.DataFrame] = []
 
-    for source_sheet in workbook.sheet_names:
-        frame = pd.read_excel(input_path, sheet_name=source_sheet)
-        frame = frame.loc[:, ~frame.columns.astype(str).str.match(r"^Unnamed")]
-        frames.append(frame)
+    with pd.ExcelFile(input_path) as workbook:
+        for source_sheet in workbook.sheet_names:
+            frame = pd.read_excel(workbook, sheet_name=source_sheet)
+            frame = frame.loc[:, ~frame.columns.astype(str).str.match(r"^Unnamed")]
+            if frame.empty:
+                print(f"INFO: Skipping empty sheet '{source_sheet}'")
+                continue
+            frame = normalize_new_dataset_format(frame)
+            normalized_columns = {str(col).strip().lower() for col in frame.columns}
+            missing = {"hn", "vaccine"} - normalized_columns
+            if missing:
+                raise ValueError(f"Sheet '{source_sheet}' is missing required columns: {', '.join(sorted(missing))}")
+            print(f"INFO: Loaded {len(frame)} row(s) from sheet '{source_sheet}'")
+            frames.append(frame)
+
+    if not frames:
+        raise ValueError("The workbook contains no non-empty data sheets.")
 
     combined = pd.concat(frames, ignore_index=True)
-    combined = normalize_new_dataset_format(combined)
     combined = convert_thai_buddhist_dates(combined)
     combined = normalize_sex_column(combined)
     combined = standardize_vaccine_names(combined)
@@ -1056,7 +1079,7 @@ def combine_sheets(input_path: Path, output_path: Path, sheet_name: str = "Combi
     for column in combined.columns:
         normalized_column = str(column).strip().lower().replace(" ", "_")
         if normalized_column in date_column_targets:
-            combined[column] = pd.to_datetime(combined[column], format="%Y-%m-%d", errors="coerce")
+            combined[column] = pd.to_datetime(combined[column], format="mixed", errors="coerce")
             date_columns_to_format.append(str(column))
 
     if date_columns_to_format:

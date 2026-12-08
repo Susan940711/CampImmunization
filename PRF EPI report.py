@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -790,17 +789,33 @@ def create_unpivot_sheet(frame: pd.DataFrame) -> pd.DataFrame:
     child_idx = ordered_columns.index(child_col)
     mother_idx = ordered_columns.index(mother_col)
     base_columns = ordered_columns[child_idx : mother_idx + 1]
+    
+    # Ensure visit_number is in base_columns (it should be between child_name and mother_name, or we add it)
+    visit_number_col = normalized_columns["visit_number"]
+    if visit_number_col not in base_columns:
+        base_columns = base_columns + [visit_number_col]
+    
+    # Remove vaccine columns from base_columns if they accidentally got included
+    base_columns = [col for col in base_columns if col not in [vaccine_col, vaccine_date_col]]
 
     age_filter_column = normalized_columns.get("visit_age") or normalized_columns.get("age_at_dose")
     age_at_dose_column = normalized_columns.get("age_at_dose")
-    selected_columns = base_columns + [vaccine_col, vaccine_date_col]
-    if age_filter_column:
+    
+    # Build selected_columns carefully - avoid duplicates
+    selected_columns = []
+    for col in base_columns:
+        if col not in selected_columns:
+            selected_columns.append(col)
+    for col in [vaccine_col, vaccine_date_col]:
+        if col not in selected_columns:
+            selected_columns.append(col)
+    if age_filter_column and age_filter_column not in selected_columns:
         selected_columns.append(age_filter_column)
     if age_at_dose_column and age_at_dose_column not in selected_columns:
         selected_columns.append(age_at_dose_column)
 
     work = frame[selected_columns].copy()
-    work = work.dropna(subset=[normalized_columns["visit_number"], vaccine_col])
+    work = work.dropna(subset=[visit_number_col, vaccine_col])
 
     vaccine_norm = work[vaccine_col].astype(str).str.strip().str.lower().str.split().str.join(" ")
     excluded_vaccine_mask = vaccine_norm.isin(UNPIVOT_EXCLUDED_VACCINES)
@@ -876,6 +891,70 @@ def create_unpivot_sheet(frame: pd.DataFrame) -> pd.DataFrame:
     return unpivot
 
 
+def normalize_new_dataset_format(frame: pd.DataFrame) -> pd.DataFrame:
+    """Convert new dataset format columns to expected format.
+    
+    Handles:
+    - Renames: dob→birth_date, service_date→visit_date, house_section→section, firstname→child_name
+    - Generates: visit_number (sequential per patient)
+    - Creates: vaccine_date (from visit_date)
+    """
+    # Normalize column names (case-insensitive comparison)
+    normalized_cols = {str(col).strip().lower(): col for col in frame.columns}
+    
+    # 1. RENAME COLUMNS
+    rename_map = {}
+    
+    # dob -> birth_date
+    if "dob" in normalized_cols and "birth_date" not in normalized_cols:
+        rename_map[normalized_cols["dob"]] = "birth_date"
+        print("INFO: Renamed column 'dob' to 'birth_date'")
+    
+    # service_date -> visit_date
+    if "service_date" in normalized_cols and "visit_date" not in normalized_cols:
+        rename_map[normalized_cols["service_date"]] = "visit_date"
+        print("INFO: Renamed column 'service_date' to 'visit_date'")
+    
+    # house_section -> section
+    if "house_section" in normalized_cols and "section" not in normalized_cols:
+        rename_map[normalized_cols["house_section"]] = "section"
+        print("INFO: Renamed column 'house_section' to 'section'")
+    
+    # firstname -> child_name
+    if "firstname" in normalized_cols and "child_name" not in normalized_cols:
+        rename_map[normalized_cols["firstname"]] = "child_name"
+        print("INFO: Renamed column 'firstname' to 'child_name'")
+    
+    if rename_map:
+        frame = frame.rename(columns=rename_map)
+    
+    # Refresh normalized columns after renames
+    normalized_cols = {str(col).strip().lower(): col for col in frame.columns}
+    
+    # 2. GENERATE MISSING visit_number
+    if "visit_number" not in normalized_cols:
+        if "hn" in normalized_cols and "visit_date" in normalized_cols:
+            hn_col = normalized_cols["hn"]
+            visit_date_col = normalized_cols["visit_date"]
+            frame = frame.sort_values([hn_col, visit_date_col], na_position="last")
+            frame["visit_number"] = frame.groupby(hn_col, dropna=False).cumcount() + 1
+            print(f"INFO: Generated visit_number for {len(frame)} record(s) using HN + visit_date ordering")
+        else:
+            # Fallback: assign visit_number = 1 for all records
+            frame["visit_number"] = 1
+            print("WARNING: Could not generate visit_number by HN, assigned default value 1 to all records")
+    
+    # 3. CREATE MISSING vaccine_date FROM visit_date
+    if "vaccine_date" not in frame.columns:
+        if "visit_date" in frame.columns:
+            frame["vaccine_date"] = frame["visit_date"]
+            print("INFO: Created vaccine_date column from visit_date")
+        else:
+            print("WARNING: Could not create vaccine_date - visit_date column not found")
+    
+    return frame
+
+
 def highlight_invalid_age_hn_cells(writer: pd.ExcelWriter, combined: pd.DataFrame, sheet_name: str) -> None:
     normalized_columns = {str(col).strip().lower().replace(" ", "_"): col for col in combined.columns}
     hn_column = normalized_columns.get("hn")
@@ -937,6 +1016,7 @@ def combine_sheets(input_path: Path, output_path: Path, sheet_name: str = "Combi
         frames.append(frame)
 
     combined = pd.concat(frames, ignore_index=True)
+    combined = normalize_new_dataset_format(combined)
     combined = convert_thai_buddhist_dates(combined)
     combined = normalize_sex_column(combined)
     combined = standardize_vaccine_names(combined)
@@ -1017,7 +1097,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "output_path",
         nargs="?",
-        default=f"Umpium_EPI_Quarterly_report_{date.today():%Y%m%d}.xlsx",
+        default="PRF_Quarterly_report.xlsx",
         help="Path to the output workbook.",
     )
     return parser.parse_args()

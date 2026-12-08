@@ -1109,30 +1109,3 @@ def combine_sheets(input_path: Path, output_path: Path, sheet_name: str = "Combi
         highlight_invalid_age_hn_cells(writer, combined, sheet_name)
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Combine all sheets from an Excel workbook into one sheet.")
-    parser.add_argument(
-        "input_path",
-        nargs="?",
-        default="PRF_EPI_data.xlsx",
-        help="Path to the source workbook.",
-    )
-    parser.add_argument(
-        "output_path",
-        nargs="?",
-        default="PRF_Quarterly_report.xlsx",
-        help="Path to the output workbook.",
-    )
-    return parser.parse_args()
-
-
-def main() -> None:
-    args = parse_args()
-    input_path = Path(args.input_path)
-    output_path = Path(args.output_path)
-    combine_sheets(input_path, output_path)
-    print(f"Created {output_path} from {input_path}")
-
-
-if __name__ == "__main__":
-    main()

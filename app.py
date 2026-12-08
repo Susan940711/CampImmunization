@@ -25,6 +25,8 @@ def load_pipeline_module(script_path: Path):
         raise ImportError(f"Could not import pipeline from: {script_path}")
 
     module = importlib.util.module_from_spec(spec)
+    # Prevent __main__ guard execution by setting __name__ to module name
+    module.__name__ = "umpium_camp_pipeline"
     spec.loader.exec_module(module)
     return module
 

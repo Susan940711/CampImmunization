@@ -12,7 +12,7 @@ import streamlit as st
 
 
 APP_DIR = Path(__file__).resolve().parent
-PIPELINE_PATH = APP_DIR / "PRF EPI report.py"
+PIPELINE_PATH = APP_DIR / "Umpium_Camp.py"
 DEFAULT_OUTPUT_NAME = f"Umpium_EPI_Quarterly_report_{date.today():%Y%m%d}.xlsx"
 
 
@@ -20,7 +20,7 @@ def load_pipeline_module(script_path: Path):
     if not script_path.exists():
         raise FileNotFoundError(f"Pipeline script not found: {script_path}")
 
-    spec = importlib.util.spec_from_file_location("prf_epi_pipeline", str(script_path))
+    spec = importlib.util.spec_from_file_location("umpium_camp_pipeline", str(script_path))
     if spec is None or spec.loader is None:
         raise ImportError(f"Could not import pipeline from: {script_path}")
 

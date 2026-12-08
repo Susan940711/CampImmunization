@@ -69,25 +69,24 @@ def parse_pipeline_messages(logs: str) -> tuple[list[str], list[str]]:
 
 st.set_page_config(page_title="PRF EPI Report", layout="wide")
 st.title("PRF EPI Quarterly Report Builder")
-st.caption("Upload a PRF source workbook, run the existing pipeline, and download the output report.")
+st.caption("Upload a PRF source workbook and the report will be generated automatically.")
 
 if not PIPELINE_PATH.exists():
     st.error(f"Required file not found: {PIPELINE_PATH.name}")
     st.stop()
 
+# Upload section
+st.subheader("Step 1: Upload Source Workbook")
 upload = st.file_uploader("Upload source workbook", type=["xlsx", "xlsm"])
-default_output_name = DEFAULT_OUTPUT_NAME
-output_name = st.text_input("Output filename", value=default_output_name).strip() or default_output_name
-
-run_clicked = st.button("Run report", type="primary", use_container_width=True)
 
 if upload is None:
-    st.info("Please upload an Excel workbook to continue.")
+    st.info("👆 Please upload an Excel workbook to get started.")
     st.stop()
 
-if not run_clicked:
-    st.success(f"Ready to process: {upload.name}")
-    st.stop()
+# Output filename section
+st.subheader("Step 2: Processing Report")
+default_output_name = DEFAULT_OUTPUT_NAME
+output_name = st.text_input("Output filename", value=default_output_name).strip() or default_output_name
 
 if not output_name.lower().endswith(".xlsx"):
     output_name = f"{output_name}.xlsx"
@@ -99,25 +98,21 @@ try:
     output_bytes, logs = run_pipeline(upload.getvalue(), upload.name)
     progress.progress(100, text="Done")
 
-    st.success("Report created successfully.")
+    st.success("✅ Report created successfully!")
 
     warnings, others = parse_pipeline_messages(logs)
 
-    st.subheader("Warning Signs")
     if warnings:
+        st.subheader("⚠️ Warning Signs")
         for warning_line in warnings:
             st.warning(warning_line)
-    else:
-        st.info("No warning signs were found during processing.")
 
-    if logs.strip():
-        st.subheader("Pipeline logs")
-        if others:
-            st.caption("Additional log lines")
+    with st.expander("📋 Pipeline Logs", expanded=False):
         st.code(logs, language="text")
 
+    st.subheader("Step 3: Download Report")
     st.download_button(
-        label="Download report",
+        label="📥 Download Report",
         data=output_bytes,
         file_name=output_name,
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -126,5 +121,5 @@ try:
     )
 except Exception as exc:
     progress.empty()
-    st.error(f"Pipeline failed: {exc}")
+    st.error(f"❌ Pipeline failed: {exc}")
     st.code(traceback.format_exc(), language="text")

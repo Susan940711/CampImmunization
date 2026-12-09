@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -53,6 +54,9 @@ SUMMARY_COLUMNS = [
     "IPV_U1",
     "IPV_U5",
     "IPV_>5",
+    "IPV2_U1",
+    "IPV2_U5",
+    "IPV2_>5",
     "CD_U1",
     "CD_U5",
     "CD_>5",
@@ -373,20 +377,17 @@ def map_vaccine_group(vaccine_value: object) -> str | None:
     vaccine = str(vaccine_value).strip().lower()
     vaccine_compact = " ".join(vaccine.split())
 
-    if vaccine_compact == "bcg":
-        return "BCG"
-    if vaccine_compact == "opv1":
-        return "OPV1"
-    if vaccine_compact == "opv2":
-        return "OPV2"
-    if vaccine_compact == "opv3":
-        return "OPV3"
-    if vaccine_compact in {"dtp-hb-hib 1", "hbv1"}:
-        return "Penta1"
-    if vaccine_compact in {"dtp-hb-hib 2", "dtp-ipv-hb-hib2", "hbv2"}:
+    annotated_vaccine = re.fullmatch(r"(bcg|opv[123]|mmr[12]|hbv[12])(?:\s*\([^)]*\))?", vaccine_compact)
+    if annotated_vaccine:
+        name = annotated_vaccine.group(1)
+        if name.startswith("hbv"):
+            return f"Penta{name[-1]}"
+        return name.upper()
+    penta = re.fullmatch(r"dtp-hb[-+]hib\s*([123])", vaccine_compact)
+    if penta:
+        return f"Penta{penta.group(1)}"
+    if vaccine_compact == "dtp-ipv-hb-hib2":
         return "Penta2"
-    if vaccine_compact == "dtp-hb-hib 3":
-        return "Penta3"
     if vaccine_compact == "penta1":
         return "Penta1"
     if vaccine_compact in {"penta2", "hexa2"}:
@@ -395,19 +396,19 @@ def map_vaccine_group(vaccine_value: object) -> str | None:
         return "Penta3"
     if vaccine_compact in {"measles/mmr", "mmrv1", "mmrs"}:
         return "MMR1"
-    if vaccine_compact in {"mmr2", "mmrv2"}:
+    if vaccine_compact == "mmrv2":
         return "MMR2"
-    if vaccine_compact == "mmr1":
-        return "MMR1"
-    if vaccine_compact.startswith("je"):
+    if vaccine_compact.startswith(("je", "laje")):
         return "JE"
     if vaccine_compact == "ipv1":
         return "IPV"
+    if vaccine_compact == "ipv2":
+        return "IPV2"
     if vaccine_compact in {"dt1", "tt1"}:
         return "Td1"
     if vaccine_compact == "dt2":
         return "Td2"
-    if vaccine_compact.startswith("dt") or vaccine_compact.startswith("tt"):
+    if (vaccine_compact.startswith("dt") and not vaccine_compact.startswith("dtp")) or vaccine_compact.startswith("tt"):
         return "TdAny"
     return None
 
@@ -486,7 +487,7 @@ def create_summary_sheet(frame: pd.DataFrame) -> pd.DataFrame:
         row["ALOD_U5"] = unique_count_by_age(11, 59)
         row["ALOD_>5"] = unique_count_over_5()
 
-        for antigen in ["BCG", "OPV1", "OPV2", "OPV3", "Penta1", "Penta2", "Penta3", "MMR1", "MMR2", "JE", "IPV", "CD"]:
+        for antigen in ["BCG", "OPV1", "OPV2", "OPV3", "Penta1", "Penta2", "Penta3", "MMR1", "MMR2", "JE", "IPV", "IPV2", "CD"]:
             u1_min, u1_max = u1_rules.get(antigen, default_u1_rule)
             row[f"{antigen}_U1"] = unique_count_by_age(u1_min, u1_max, antigen)
             row[f"{antigen}_U5"] = unique_count_by_age(u5_rule[0], u5_rule[1], antigen)
@@ -617,7 +618,7 @@ def create_indicator_sheet(frame: pd.DataFrame) -> pd.DataFrame:
             # Full dose approximated by Penta3 in this dataset.
             return work["vaccine_group"] == "Penta3"
         if indicator == "At least one dose under 5-yr-old":
-            return work["vaccine_group"].notna()
+            return work["vaccine_group"].notna() & work["vaccine_group"].ne("IPV2")
         if indicator == "Td ALOD":
             return work["vaccine_group"].isin(["Td1", "Td2", "TdAny"])
         if indicator == "Td Two Doses":
@@ -718,7 +719,7 @@ def create_alod_cummu_indicator_sheet(frame: pd.DataFrame) -> pd.DataFrame:
     work["sex_norm"] = work[sex_column].astype(str).str.strip().str.upper()
 
     # Same base indicator logic as "At least one dose under 5-yr-old" in Indicator sheet.
-    work = work[work["vaccine_group"].notna()].copy()
+    work = work[work["vaccine_group"].notna() & work["vaccine_group"].ne("IPV2")].copy()
 
     def segment_counts(segment_mask: pd.Series) -> tuple[int, int, int, int, int]:
         u1_mask = segment_mask & work["age_months"].between(0, 11, inclusive="both")
@@ -827,6 +828,12 @@ def create_unpivot_sheet(frame: pd.DataFrame) -> pd.DataFrame:
     age_filter_mask = pd.Series(False, index=work.index)
     if age_filter_column:
         age_months = pd.to_numeric(work[age_filter_column], errors="coerce")
+        visit_date_column = normalized_columns.get("visit_date")
+        if age_filter_column != age_at_dose_column and visit_date_column and age_at_dose_column:
+            missing_visit_date = pd.to_datetime(frame.loc[work.index, visit_date_column], errors="coerce").isna()
+            age_months = age_months.where(
+                ~missing_visit_date, pd.to_numeric(work[age_at_dose_column], errors="coerce")
+            )
         age_filter_mask = age_months >= 72
 
     work = work.loc[~(excluded_vaccine_mask | age_filter_mask)].copy()
@@ -834,20 +841,27 @@ def create_unpivot_sheet(frame: pd.DataFrame) -> pd.DataFrame:
     if age_filter_column and age_filter_column in work.columns and age_filter_column != age_at_dose_column:
         work = work.drop(columns=[age_filter_column])
 
-    # Ensure one value per visit_number + vaccine before pivoting to wide format.
-    work = work.sort_values(vaccine_date_col).drop_duplicates(subset=base_columns + [vaccine_col], keep="first")
+    # Distinguish vaccine dates when a visit date was not provided.
+    visit_date_column = normalized_columns.get("visit_date")
+    missing_visit_date = pd.Series(True, index=work.index)
+    if visit_date_column:
+        missing_visit_date = pd.to_datetime(frame.loc[work.index, visit_date_column], errors="coerce").isna()
+    date_key = pd.to_datetime(work[vaccine_date_col], errors="coerce").dt.strftime("%Y-%m-%d").fillna("missing")
+    work["__unpivot_date_key"] = ("dose:" + date_key).where(missing_visit_date, "visit")
+    pivot_columns = base_columns + ["__unpivot_date_key"]
+    work = work.sort_values(vaccine_date_col).drop_duplicates(subset=pivot_columns + [vaccine_col], keep="first")
 
-    date_wide = work.pivot(index=base_columns, columns=vaccine_col, values=vaccine_date_col)
+    date_wide = work.pivot(index=pivot_columns, columns=vaccine_col, values=vaccine_date_col)
     date_wide.columns = [str(col) for col in date_wide.columns]
     unpivot = date_wide.reset_index()
 
     if age_at_dose_column and age_at_dose_column in work.columns:
-        age_wide = work.pivot(index=base_columns, columns=vaccine_col, values=age_at_dose_column)
+        age_wide = work.pivot(index=pivot_columns, columns=vaccine_col, values=age_at_dose_column)
         age_wide.columns = [str(col) for col in age_wide.columns]
         age_wide = age_wide.reset_index()
-        age_wide = age_wide.rename(columns={col: f"{col}_age" for col in age_wide.columns if col not in base_columns})
+        age_wide = age_wide.rename(columns={col: f"{col}_age" for col in age_wide.columns if col not in pivot_columns})
 
-        unpivot = unpivot.merge(age_wide, on=base_columns, how="left")
+        unpivot = unpivot.merge(age_wide, on=pivot_columns, how="left")
 
         vaccine_columns = [str(col) for col in date_wide.columns]
 
@@ -890,6 +904,7 @@ def create_unpivot_sheet(frame: pd.DataFrame) -> pd.DataFrame:
     else:
         print("WARNING: age_at_dose column not found, Unpivot age columns were not created.")
 
+    unpivot = unpivot.drop(columns=["__unpivot_date_key"], errors="ignore")
     unpivot.columns.name = None
     print(f"INFO: Created Unpivot sheet with {len(unpivot)} row(s)")
     return unpivot

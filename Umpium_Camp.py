@@ -777,7 +777,7 @@ def create_alod_cummu_indicator_sheet(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def create_unpivot_sheet(frame: pd.DataFrame) -> pd.DataFrame:
-    required_columns = ["child_name", "visit_number", "mother_name", "vaccine", "vaccine_date"]
+    required_columns = ["hn", "child_name", "mother_name", "vaccine", "vaccine_date"]
     normalized_columns = {str(col).strip().lower().replace(" ", "_"): col for col in frame.columns}
     missing = [col for col in required_columns if col not in normalized_columns]
 
@@ -786,6 +786,7 @@ def create_unpivot_sheet(frame: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame()
 
     ordered_columns = list(frame.columns)
+    hn_col = normalized_columns["hn"]
     child_col = normalized_columns["child_name"]
     mother_col = normalized_columns["mother_name"]
     vaccine_col = normalized_columns["vaccine"]
@@ -795,13 +796,11 @@ def create_unpivot_sheet(frame: pd.DataFrame) -> pd.DataFrame:
     mother_idx = ordered_columns.index(mother_col)
     base_columns = ordered_columns[child_idx : mother_idx + 1]
     
-    # Ensure visit_number is in base_columns (it should be between child_name and mother_name, or we add it)
-    visit_number_col = normalized_columns["visit_number"]
-    if visit_number_col not in base_columns:
-        base_columns = base_columns + [visit_number_col]
-    
-    # Remove vaccine columns from base_columns if they accidentally got included
-    base_columns = [col for col in base_columns if col not in [vaccine_col, vaccine_date_col]]
+    excluded_columns = {vaccine_col, vaccine_date_col, normalized_columns.get("visit_number")}
+    base_columns = [col for col in base_columns if col not in excluded_columns]
+    for column in [hn_col, child_col, mother_col]:
+        if column not in base_columns:
+            base_columns.append(column)
 
     age_filter_column = normalized_columns.get("visit_age") or normalized_columns.get("age_at_dose")
     age_at_dose_column = normalized_columns.get("age_at_dose")
@@ -820,7 +819,14 @@ def create_unpivot_sheet(frame: pd.DataFrame) -> pd.DataFrame:
         selected_columns.append(age_at_dose_column)
 
     work = frame[selected_columns].copy()
-    work = work.dropna(subset=[visit_number_col, vaccine_col])
+    hn_values = work[hn_col]
+    missing_hn = hn_values.isna() | hn_values.astype(str).str.strip().eq("")
+    work["__unpivot_hn_key"] = [
+        f"missing:{position}" if missing else f"hn:{str(value).strip().lower()}"
+        for position, (value, missing) in enumerate(zip(hn_values, missing_hn))
+    ]
+    all_details = work[["__unpivot_hn_key", vaccine_date_col] + base_columns].copy()
+    work = work.dropna(subset=[vaccine_col])
 
     vaccine_norm = work[vaccine_col].astype(str).str.strip().str.lower().str.split().str.join(" ")
     excluded_vaccine_mask = vaccine_norm.isin(UNPIVOT_EXCLUDED_VACCINES)
@@ -838,30 +844,39 @@ def create_unpivot_sheet(frame: pd.DataFrame) -> pd.DataFrame:
 
     work = work.loc[~(excluded_vaccine_mask | age_filter_mask)].copy()
 
-    if age_filter_column and age_filter_column in work.columns and age_filter_column != age_at_dose_column:
+    if (age_filter_column and age_filter_column in work.columns
+            and age_filter_column != age_at_dose_column and age_filter_column not in base_columns):
         work = work.drop(columns=[age_filter_column])
 
-    # Distinguish vaccine dates when a visit date was not provided.
-    visit_date_column = normalized_columns.get("visit_date")
-    missing_visit_date = pd.Series(True, index=work.index)
-    if visit_date_column:
-        missing_visit_date = pd.to_datetime(frame.loc[work.index, visit_date_column], errors="coerce").isna()
-    date_key = pd.to_datetime(work[vaccine_date_col], errors="coerce").dt.strftime("%Y-%m-%d").fillna("missing")
-    work["__unpivot_date_key"] = ("dose:" + date_key).where(missing_visit_date, "visit")
-    pivot_columns = base_columns + ["__unpivot_date_key"]
-    work = work.sort_values(vaccine_date_col).drop_duplicates(subset=pivot_columns + [vaccine_col], keep="first")
+    missing_hn_count = int(work["__unpivot_hn_key"].str.startswith("missing:").sum())
+    if missing_hn_count:
+        print(f"WARNING: {missing_hn_count} Unpivot row(s) have no HN and will not be merged.")
+    details = all_details[all_details["__unpivot_hn_key"].isin(work["__unpivot_hn_key"])].copy()
+    details = details.replace(r"^\s*$", pd.NA, regex=True)
+    detail_columns = [col for col in base_columns if col != hn_col]
+    if detail_columns:
+        conflicts = details.groupby("__unpivot_hn_key")[detail_columns].nunique().gt(1).any(axis=1)
+        if conflicts.any():
+            print(
+                f"WARNING: Conflicting Unpivot details for {int(conflicts.sum())} HN(s); "
+                "using the latest non-empty value for each field."
+            )
+    details = details.sort_values(vaccine_date_col, kind="stable", na_position="first")
+    details = details.groupby("__unpivot_hn_key", sort=False)[base_columns].last()
 
-    date_wide = work.pivot(index=pivot_columns, columns=vaccine_col, values=vaccine_date_col)
+    work = work.sort_values(vaccine_date_col, kind="stable", na_position="last")
+    work = work.drop_duplicates(subset=["__unpivot_hn_key", vaccine_col], keep="first")
+    date_wide = work.pivot(index="__unpivot_hn_key", columns=vaccine_col, values=vaccine_date_col)
     date_wide.columns = [str(col) for col in date_wide.columns]
-    unpivot = date_wide.reset_index()
+    unpivot = details.join(date_wide).reset_index()
 
     if age_at_dose_column and age_at_dose_column in work.columns:
-        age_wide = work.pivot(index=pivot_columns, columns=vaccine_col, values=age_at_dose_column)
+        age_wide = work.pivot(index="__unpivot_hn_key", columns=vaccine_col, values=age_at_dose_column)
         age_wide.columns = [str(col) for col in age_wide.columns]
         age_wide = age_wide.reset_index()
-        age_wide = age_wide.rename(columns={col: f"{col}_age" for col in age_wide.columns if col not in pivot_columns})
+        age_wide = age_wide.rename(columns={col: f"{col}_age" for col in age_wide.columns if col != "__unpivot_hn_key"})
 
-        unpivot = unpivot.merge(age_wide, on=pivot_columns, how="left")
+        unpivot = unpivot.merge(age_wide, on="__unpivot_hn_key", how="left")
 
         vaccine_columns = [str(col) for col in date_wide.columns]
 
@@ -904,7 +919,7 @@ def create_unpivot_sheet(frame: pd.DataFrame) -> pd.DataFrame:
     else:
         print("WARNING: age_at_dose column not found, Unpivot age columns were not created.")
 
-    unpivot = unpivot.drop(columns=["__unpivot_date_key"], errors="ignore")
+    unpivot = unpivot.drop(columns=["__unpivot_hn_key"], errors="ignore")
     unpivot.columns.name = None
     print(f"INFO: Created Unpivot sheet with {len(unpivot)} row(s)")
     return unpivot

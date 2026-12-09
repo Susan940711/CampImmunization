@@ -1044,35 +1044,6 @@ def combine_sheets(input_path: Path, output_path: Path, sheet_name: str = "Combi
     combined = normalize_sex_column(combined)
     combined = standardize_vaccine_names(combined)
 
-    normalized_columns = {str(col).strip().lower(): col for col in combined.columns}
-    hn_column = normalized_columns.get("hn")
-    vaccine_column = normalized_columns.get("vaccine")
-
-    if hn_column and vaccine_column:
-        # Normalize values so same pairs with different case/spacing are treated as duplicates.
-        combined["__hn_key"] = combined[hn_column].astype(str).str.strip().str.lower()
-        combined["__vaccine_key"] = combined[vaccine_column].astype(str).str.strip().str.lower()
-
-        duplicate_mask = combined.duplicated(subset=["__hn_key", "__vaccine_key"], keep="first")
-        duplicate_count = int(duplicate_mask.sum())
-
-        if duplicate_count > 0:
-            print(
-                "WARNING: "
-                f"{duplicate_count} duplicate row(s) found based on '{hn_column}' + '{vaccine_column}'. "
-                "Keeping first occurrence and deleting the rest."
-            )
-            combined = combined.loc[~duplicate_mask].reset_index(drop=True)
-        else:
-            print(f"No duplicates found based on '{hn_column}' + '{vaccine_column}'.")
-
-        combined = combined.drop(columns=["__hn_key", "__vaccine_key"], errors="ignore")
-    else:
-        print(
-            "WARNING: Duplicate check skipped because required columns were not found: "
-            "hn and vaccine."
-        )
-
     date_column_targets = {"birth_date", "visit_date", "vaccine_date"}
     date_columns_to_format: list[str] = []
 
@@ -1089,6 +1060,46 @@ def combine_sheets(input_path: Path, output_path: Path, sheet_name: str = "Combi
         )
     else:
         print("WARNING: Date-format columns not found: birth_date, visit_date, vaccine_date")
+
+    normalized_columns = {str(col).strip().lower(): col for col in combined.columns}
+    hn_column = normalized_columns.get("hn")
+    vaccine_column = normalized_columns.get("vaccine")
+    vaccine_date_column = normalized_columns.get("vaccine_date")
+
+    if hn_column and vaccine_column and vaccine_date_column:
+        combined["__hn_key"] = combined[hn_column].astype(str).str.strip().str.lower()
+        combined["__vaccine_key"] = combined[vaccine_column].astype(str).str.strip().str.lower()
+        combined["__vaccine_date_key"] = combined[vaccine_date_column].dt.normalize()
+
+        valid_date_mask = combined["__vaccine_date_key"].notna()
+        invalid_date_count = int((~valid_date_mask).sum())
+        if invalid_date_count:
+            print(
+                f"WARNING: Duplicate check skipped for {invalid_date_count} row(s) "
+                "with missing or invalid vaccine_date."
+            )
+        duplicate_mask = valid_date_mask & combined.duplicated(
+            subset=["__hn_key", "__vaccine_key", "__vaccine_date_key"], keep="first"
+        )
+        duplicate_count = int(duplicate_mask.sum())
+
+        if duplicate_count > 0:
+            print(
+                "WARNING: "
+                f"{duplicate_count} duplicate row(s) found based on "
+                f"'{hn_column}' + '{vaccine_column}' + '{vaccine_date_column}'. "
+                "Keeping first occurrence and deleting the rest."
+            )
+            combined = combined.loc[~duplicate_mask].reset_index(drop=True)
+        else:
+            print(f"No duplicates found based on '{hn_column}' + '{vaccine_column}' + '{vaccine_date_column}'.")
+
+        combined = combined.drop(columns=["__hn_key", "__vaccine_key", "__vaccine_date_key"])
+    else:
+        print(
+            "WARNING: Duplicate check skipped because required columns were not found: "
+            "hn, vaccine and vaccine_date."
+        )
 
     combined = add_age_at_dose_column(combined)
     combined = add_visit_age_column(combined)

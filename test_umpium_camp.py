@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from Umpium_Camp import combine_sheets, map_vaccine_group
+from Umpium_Camp import combine_sheets, create_unpivot_sheet, map_vaccine_group
 
 
 class DuplicateHandlingTests(unittest.TestCase):
@@ -128,8 +128,46 @@ class VaccineReportTests(unittest.TestCase):
         self.assertEqual(indicator.loc["Td ALOD", "Q3 Total"], 0)
         self.assertEqual(indicator.loc["At least one dose under 5-yr-old", "Q4 Total"], 3)
         self.assertEqual(cumulative.loc[0, "S2 Total"], 5)
-        self.assertEqual(unpivot["DTP-HB+Hib 3"].notna().sum(), 2)
+        self.assertEqual(unpivot["DTP-HB+Hib 3"].notna().sum(), 1)
+        self.assertEqual(unpivot["DTP-HB+Hib 3"].dropna().iloc[0], pd.Timestamp("2026-07-01"))
         self.assertEqual(unpivot["BCG (newborn)"].notna().sum(), 1)
+
+
+class UnpivotTests(unittest.TestCase):
+    def test_one_row_per_hn_keeps_earliest_dose_and_latest_details(self):
+        frame = pd.DataFrame([
+            {"child_name": "Old", "hn": " A1 ", "sex": "F", "mother_name": "Mother",
+             "vaccine": "BCG", "vaccine_date": "2026-07-01", "age_at_dose": 2},
+            {"child_name": "New", "hn": "a1", "sex": "", "mother_name": "New mother",
+             "vaccine": "BCG", "vaccine_date": "2026-10-01", "age_at_dose": 5},
+            {"child_name": "", "hn": "A1", "sex": "", "mother_name": "",
+             "vaccine": "IPV1", "vaccine_date": "2026-11-01", "age_at_dose": 6},
+            {"child_name": "Newest", "hn": "A1", "sex": "", "mother_name": "",
+             "vaccine": None, "vaccine_date": "2026-12-01", "age_at_dose": 7},
+            {"child_name": "Other", "hn": "B2", "sex": "M", "mother_name": "Mother",
+             "vaccine": "BCG", "vaccine_date": "2026-08-01", "age_at_dose": 3},
+            {"child_name": "Unknown", "hn": None, "sex": "F", "mother_name": "Mother",
+             "vaccine": "BCG", "vaccine_date": "2026-08-01", "age_at_dose": 3},
+            {"child_name": "Unknown", "hn": None, "sex": "F", "mother_name": "Mother",
+             "vaccine": "IPV1", "vaccine_date": "2026-09-01", "age_at_dose": 4},
+        ])
+        frame["vaccine_date"] = pd.to_datetime(frame["vaccine_date"])
+        logs = io.StringIO()
+        with contextlib.redirect_stdout(logs):
+            unpivot = create_unpivot_sheet(frame)
+
+        self.assertEqual(len(unpivot), 4)
+        self.assertNotIn("visit_number", unpivot.columns)
+        patient = unpivot.loc[unpivot["hn"] == "A1"].iloc[0]
+        self.assertEqual(patient["child_name"], "Newest")
+        self.assertEqual(patient["mother_name"], "New mother")
+        self.assertEqual(patient["sex"], "F")
+        self.assertEqual(patient["BCG"], pd.Timestamp("2026-07-01"))
+        self.assertEqual(patient["BCG_age"], 2)
+        self.assertEqual(patient["IPV1"], pd.Timestamp("2026-11-01"))
+        self.assertEqual(unpivot["hn"].isna().sum(), 2)
+        self.assertIn("Conflicting Unpivot details for 1 HN(s)", logs.getvalue())
+        self.assertIn("2 Unpivot row(s) have no HN", logs.getvalue())
 
 
 if __name__ == "__main__":
